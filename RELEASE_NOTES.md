@@ -1,3 +1,2 @@
-- Click any file in the uncommitted-changes list to open it in Obsidian, with the changed lines highlighted right in the editor.
-- That highlight now also appears automatically whenever you open a changed file any other way — file explorer, links, quick switcher.
-- Modified files (and their parent folders) now get a small dot in the file explorer, so you can spot changes even in collapsed folders.
+- Fixed a TypeScript config issue that was causing a batch of false-positive code warnings in the plugin review.
+- Settings now use Obsidian's newer declarative settings API, so they show up in Obsidian's in-app settings search.
