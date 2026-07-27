@@ -512,6 +512,31 @@ details[open] .gwt-files-summary::before {
   white-space: nowrap;
 }
 
+.gwt-file-path-clickable {
+  cursor: pointer;
+}
+
+.gwt-file-path-clickable:hover {
+  color: var(--text-normal);
+  text-decoration: underline;
+}
+
+.gwt-diff-highlight-line {
+  background-color: rgba(255, 208, 0, 0.18);
+}
+
+/* ── File explorer git-status dots ───────────────────────────────────────── */
+
+.gwt-git-dot {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  margin-left: 4px;
+  border-radius: 50%;
+  background-color: var(--color-yellow);
+}
+
 /* ── Conflict banner ─────────────────────────────────────────────────────── */
 
 .gwt-conflict-banner {

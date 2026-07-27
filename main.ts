@@ -1,16 +1,22 @@
 import {
   App,
+  FileSystemAdapter,
   ItemView,
+  MarkdownView,
   Modal,
   Notice,
   Plugin,
   PluginSettingTab,
   Setting,
+  TFile,
   WorkspaceLeaf,
   requestUrl,
   setIcon,
 } from "obsidian";
+import { Decoration, DecorationSet, EditorView } from "@codemirror/view";
+import { StateEffect, StateField } from "@codemirror/state";
 import { exec } from "child_process";
+import * as path from "path";
 import { promisify } from "util";
 
 const execAsync = promisify(exec);
@@ -165,6 +171,47 @@ function extractConflicts(changedFiles: ChangedFile[]): ConflictFile[] {
       oursDeleted: f.status === "DD" || f.status === "DU",
       theirsDeleted: f.status === "DD" || f.status === "UD",
     }));
+}
+
+function displayPath(f: ChangedFile): string {
+  const idx = f.path.indexOf(" -> ");
+  return idx === -1 ? f.path : f.path.slice(idx + 4);
+}
+
+function resolveVaultRelativePath(app: App, repoPath: string, filePath: string): string | null {
+  const adapter = app.vault.adapter;
+  if (!(adapter instanceof FileSystemAdapter)) return null;
+  const rel = path.relative(adapter.getBasePath(), path.resolve(repoPath, filePath));
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) return null;
+  return rel.split(path.sep).join("/");
+}
+
+interface DiffHunk {
+  start: number;
+  count: number;
+}
+
+function parseAddedHunks(diffText: string): DiffHunk[] {
+  const hunks: DiffHunk[] = [];
+  const re = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(diffText)) !== null) {
+    const start = parseInt(m[1], 10);
+    const count = m[2] !== undefined ? parseInt(m[2], 10) : 1;
+    if (count > 0) hunks.push({ start, count });
+  }
+  return hunks;
+}
+
+async function getChangedLineHunks(repoPath: string, filePath: string, status: string): Promise<DiffHunk[] | "all"> {
+  if (status.includes("?")) return "all";
+  const quoted = `'${filePath.replace(/'/g, "'\\''")}'`;
+  try {
+    const diff = await gitExec(repoPath, `diff --unified=0 HEAD -- ${quoted}`);
+    return parseAddedHunks(diff);
+  } catch {
+    return [];
+  }
 }
 
 async function detectMergeState(repoPath: string): Promise<MergeState> {
@@ -514,6 +561,80 @@ async function showFolderPicker(): Promise<string | null> {
 
 // ── Sidebar view ─────────────────────────────────────────────────────────────
 
+// ── File explorer git-status badges ──────────────────────────────────────────
+// `fileItems` is an undocumented, internal Obsidian API (not in the public
+// typings) that maps vault-relative paths to the file explorer's tree nodes.
+
+interface FileExplorerItem {
+  el?: HTMLElement;
+  selfEl?: HTMLElement;
+  titleEl?: HTMLElement;
+}
+
+interface FileExplorerView {
+  fileItems: Record<string, FileExplorerItem>;
+}
+
+// ── Diff-highlight editor extension ──────────────────────────────────────────
+
+const setDiffHighlights = StateEffect.define<{ from: number; to: number }[]>();
+const clearDiffHighlights = StateEffect.define<null>();
+const diffHighlightLine = Decoration.line({ attributes: { class: "gwt-diff-highlight-line" } });
+
+const diffHighlightField = StateField.define<DecorationSet>({
+  create() {
+    return Decoration.none;
+  },
+  update(deco, tr) {
+    deco = tr.docChanged ? Decoration.none : deco.map(tr.changes);
+    for (const effect of tr.effects) {
+      if (effect.is(setDiffHighlights)) {
+        deco = Decoration.set(effect.value.map((r) => diffHighlightLine.range(r.from)), true);
+      } else if (effect.is(clearDiffHighlights)) {
+        deco = Decoration.none;
+      }
+    }
+    return deco;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+async function applyDiffHighlight(cm: EditorView, repoPath: string, filePath: string, status: string): Promise<void> {
+  const hunks = await getChangedLineHunks(repoPath, filePath, status);
+  const totalLines = cm.state.doc.lines;
+  const lineNumbers = new Set<number>();
+  if (hunks === "all") {
+    for (let ln = 1; ln <= totalLines; ln++) lineNumbers.add(ln);
+  } else {
+    for (const h of hunks) {
+      for (let ln = h.start; ln < h.start + h.count; ln++) {
+        if (ln >= 1 && ln <= totalLines) lineNumbers.add(ln);
+      }
+    }
+  }
+  if (lineNumbers.size === 0) return;
+
+  const ranges = Array.from(lineNumbers)
+    .sort((a, b) => a - b)
+    .map((ln) => {
+      const pos = cm.state.doc.line(ln).from;
+      return { from: pos, to: pos };
+    });
+
+  cm.dispatch({ effects: setDiffHighlights.of(ranges) });
+  window.setTimeout(() => {
+    try {
+      cm.dispatch({ effects: clearDiffHighlights.of(null) });
+    } catch {
+      /* editor was closed before the highlight timed out */
+    }
+  }, 5000);
+}
+
+function getMarkdownEditorView(view: MarkdownView | null): EditorView | undefined {
+  return view ? (view.editor as unknown as { cm?: EditorView }).cm : undefined;
+}
+
 class GitHubRepoView extends ItemView {
   plugin: GitHubWikiPlugin;
   gitStatus: GitStatus | null = null;
@@ -561,6 +682,7 @@ class GitHubRepoView extends ItemView {
       this.render();
       this.plugin.updateStatusBar(this.gitStatus, this.prs);
       this.plugin.updateRibbonIcon(this.gitStatus?.commitsBehind ?? 0);
+      this.plugin.updateFileExplorerBadges(this.gitStatus);
     }
   }
 
@@ -656,7 +778,9 @@ class GitHubRepoView extends ItemView {
       changedFiles.forEach((f) => {
         const row = list.createDiv("gwt-file-row");
         row.createSpan({ cls: `gwt-file-status gwt-status-${f.status.replace("?", "untracked")}`, text: f.status });
-        row.createSpan({ cls: "gwt-file-path", text: f.path });
+        const pathEl = row.createSpan({ cls: "gwt-file-path gwt-file-path-clickable", text: f.path });
+        pathEl.setAttribute("aria-label", "Open in Obsidian");
+        pathEl.addEventListener("click", () => { void this.openChangedFile(f); });
       });
     }
 
@@ -910,6 +1034,31 @@ class GitHubRepoView extends ItemView {
     }
   }
 
+  private async openChangedFile(f: ChangedFile): Promise<void> {
+    const repoPath = this.plugin.settings.repoPath;
+    const filePath = displayPath(f);
+    const vaultPath = resolveVaultRelativePath(this.app, repoPath, filePath);
+    if (!vaultPath) {
+      new Notice("Repo isn't inside this vault — can't open the file in Obsidian.");
+      return;
+    }
+
+    const file = this.app.vault.getAbstractFileByPath(vaultPath);
+    if (!(file instanceof TFile)) {
+      new Notice(`Couldn't find "${vaultPath}" in the vault.`);
+      return;
+    }
+
+    const leaf = this.app.workspace.getLeaf(false);
+    await leaf.openFile(file);
+
+    const view = leaf.view instanceof MarkdownView ? leaf.view : null;
+    const cm = getMarkdownEditorView(view);
+    if (!cm) return;
+
+    await applyDiffHighlight(cm, repoPath, filePath, f.status);
+  }
+
   private handleCommit(changedFiles: ChangedFile[]): void {
     const { repoPath } = this.plugin.settings;
     const branch = this.gitStatus?.branch ?? "";
@@ -1092,6 +1241,8 @@ export default class GitHubWikiPlugin extends Plugin {
     await this.loadSettings();
 
     this.registerView(VIEW_TYPE, (leaf) => new GitHubRepoView(leaf, this));
+    this.registerEditorExtension(diffHighlightField);
+    this.registerEvent(this.app.workspace.on("file-open", (file) => { void this.handleFileOpen(file); }));
 
     this.ribbonIcon = this.addRibbonIcon("github", "GitHub Repo", () => { void this.activateView(); });
 
@@ -1115,6 +1266,7 @@ export default class GitHubWikiPlugin extends Plugin {
 
   onunload(): void {
     this.stopPolling();
+    this.updateFileExplorerBadges(null);
   }
 
   async loadSettings(): Promise<void> {
@@ -1197,6 +1349,60 @@ export default class GitHubWikiPlugin extends Plugin {
     this.statusBarItem.setText(parts.length > 0 ? `GH ${parts.join(" · ")}` : "GH ✓");
   }
 
+  private getCachedGitStatus(): GitStatus | null {
+    const leaf = this.app.workspace.getLeavesOfType(VIEW_TYPE)[0];
+    return leaf ? (leaf.view as GitHubRepoView).gitStatus : null;
+  }
+
+  private async handleFileOpen(file: TFile | null): Promise<void> {
+    if (!file) return;
+    const s = this.settings;
+    if (!s.enableStalenessCheck || !s.repoPath) return;
+
+    const gitStatus = this.getCachedGitStatus();
+    if (!gitStatus || gitStatus.changedFiles.length === 0) return;
+
+    const changed = gitStatus.changedFiles.find(
+      (f) => resolveVaultRelativePath(this.app, s.repoPath, displayPath(f)) === file.path
+    );
+    if (!changed) return;
+
+    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+    if (!view || view.file !== file) return;
+    const cm = getMarkdownEditorView(view);
+    if (!cm) return;
+
+    await applyDiffHighlight(cm, s.repoPath, displayPath(changed), changed.status);
+  }
+
+  updateFileExplorerBadges(gitStatus: GitStatus | null): void {
+    const explorerLeaf = this.app.workspace.getLeavesOfType("file-explorer")[0];
+    const explorer = explorerLeaf ? (explorerLeaf.view as unknown as FileExplorerView) : undefined;
+    if (!explorer?.fileItems) return;
+
+    for (const item of Object.values(explorer.fileItems)) {
+      const target = item.selfEl ?? item.titleEl ?? item.el;
+      target?.querySelector(":scope > .gwt-git-dot")?.remove();
+    }
+
+    if (!gitStatus || gitStatus.changedFiles.length === 0) return;
+
+    const markedPaths = new Set<string>();
+    for (const f of gitStatus.changedFiles) {
+      const vaultPath = resolveVaultRelativePath(this.app, this.settings.repoPath, displayPath(f));
+      if (!vaultPath) continue;
+      markedPaths.add(vaultPath);
+      const parts = vaultPath.split("/");
+      for (let i = 1; i < parts.length; i++) markedPaths.add(parts.slice(0, i).join("/"));
+    }
+
+    for (const p of markedPaths) {
+      const target = explorer.fileItems[p];
+      const el = target?.selfEl ?? target?.titleEl ?? target?.el;
+      el?.createSpan({ cls: "gwt-git-dot" });
+    }
+  }
+
   restartPolling(): void {
     this.stopPolling();
     this.startPolling();
@@ -1235,6 +1441,7 @@ export default class GitHubWikiPlugin extends Plugin {
         view.render();
         this.updateStatusBar(view.gitStatus, view.prs);
         this.updateRibbonIcon(view.gitStatus?.commitsBehind ?? 0);
+        this.updateFileExplorerBadges(view.gitStatus);
       } catch { /* non-fatal background fetch */ }
     }
   }

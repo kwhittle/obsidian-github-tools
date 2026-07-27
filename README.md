@@ -14,6 +14,24 @@ An Obsidian plugin that puts a GitHub repository panel in your sidebar — monit
 - Shows how many commits you are behind the remote with a one-click Pull button
 - Ribbon icon badge turns red when your local repo is behind
 
+### Changed-file navigation & highlighting
+- Click any file in the uncommitted-changes list to open it directly in Obsidian
+- The lines that actually changed are highlighted in the editor for a few seconds so you can spot the diff at a glance
+- The same highlight also triggers automatically whenever you open a changed file any other way — from the file explorer, a link, or the quick switcher
+- A small dot marks modified files in Obsidian's file explorer, plus every parent folder on the path down to them, so changes are visible even in collapsed folders
+
+### Conflicts and merges
+- If a merge or cherry-pick leaves conflicts, the sidebar shows a banner listing the conflicting files
+- Resolve each file with one click (keep mine / keep theirs), or abort the merge/cherry-pick entirely
+
+### Stash management
+- View all stashes for the repo, with a summary of what each one contains
+- Apply or drop any stash directly from the sidebar
+
+### Branch switching
+- Switching or pulling tries the operation directly first, and only auto-stashes your local changes if they'd actually block it
+- Safer handling means a switch won't silently fail after a pull
+
 ### Git operations
 Fetch, Pull, Push, and Create Branch from the action bar. All operations run against the local clone you configure.
 

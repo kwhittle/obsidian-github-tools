@@ -1,3 +1,3 @@
-- Branch switching and pulling now try the operation directly first, only falling back to auto-stash when local changes actually block it — fixes switches silently failing after a pull.
-- Sidebar now flags unresolved git conflicts or an in-progress merge/cherry-pick, with one-click resolution (keep mine/theirs) or abort.
-- New: view and manage stashes for the current repo (apply or drop) directly from the sidebar.
+- Click any file in the uncommitted-changes list to open it in Obsidian, with the changed lines highlighted right in the editor.
+- That highlight now also appears automatically whenever you open a changed file any other way — file explorer, links, quick switcher.
+- Modified files (and their parent folders) now get a small dot in the file explorer, so you can spot changes even in collapsed folders.
