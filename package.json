@@ -10,6 +10,10 @@
   "keywords": [],
   "author": "Kyle Whittle",
   "license": "MIT",
+  "dependencies": {
+    "@codemirror/state": "^6.5.0",
+    "@codemirror/view": "^6.38.6"
+  },
   "devDependencies": {
     "@types/node": "^16.11.6",
     "esbuild": "0.17.3",

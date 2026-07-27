@@ -8,6 +8,7 @@ import {
   Plugin,
   PluginSettingTab,
   Setting,
+  SettingDefinitionItem,
   TFile,
   WorkspaceLeaf,
   requestUrl,
@@ -2066,6 +2067,176 @@ class GitHubRepoSettingTab extends PluginSettingTab {
             await this.plugin.saveSettings();
           })
       );
+  }
+
+  getSettingDefinitions(): SettingDefinitionItem[] {
+    const s = this.plugin.settings;
+    return [
+      {
+        type: "group",
+        heading: "Connection",
+        items: [
+          {
+            name: "Local repo path",
+            desc: "Absolute path to your local clone of the repo",
+            render: (setting: Setting) => {
+              setting
+                .addText((t) =>
+                  t
+                    .setPlaceholder("/Users/you/my-repo")
+                    .setValue(s.repoPath)
+                    .onChange(async (v) => {
+                      this.plugin.settings.repoPath = v;
+                      this.plugin.settings.repoOwner = "";
+                      this.plugin.settings.repoName = "";
+                      await this.plugin.saveSettings();
+                      await this.plugin.detectAndCacheIdentity();
+                      this.update();
+                    })
+                )
+                .addButton((btn) =>
+                  btn.setButtonText("Browse…").onClick(async () => {
+                    const folder = await showFolderPicker();
+                    if (!folder) return;
+                    this.plugin.settings.repoPath = folder;
+                    this.plugin.settings.repoOwner = "";
+                    this.plugin.settings.repoName = "";
+                    await this.plugin.saveSettings();
+                    await this.plugin.detectAndCacheIdentity();
+                    this.update();
+                  })
+                );
+            },
+          },
+          {
+            name: "GitHub personal access token",
+            desc: "Classic PAT with repo scope",
+            render: (setting: Setting) => {
+              setting.addText((t) => {
+                t.setPlaceholder("ghp_…")
+                  .setValue(s.githubToken)
+                  .onChange(async (v) => {
+                    this.plugin.settings.githubToken = v;
+                    this.plugin.settings.githubUsername = "";
+                    await this.plugin.saveSettings();
+                    await this.plugin.detectAndCacheIdentity();
+                    this.update();
+                  });
+                t.inputEl.type = "password";
+              });
+            },
+          },
+          ...(s.repoOwner && s.repoName
+            ? [
+                {
+                  name: "",
+                  render: (setting: Setting) => {
+                    setting.settingEl.empty();
+                    setting.settingEl.createEl("p", {
+                      cls: "setting-item-description",
+                      text: `Detected repo: ${s.repoOwner}/${s.repoName}`,
+                    });
+                  },
+                },
+              ]
+            : []),
+          ...(s.githubUsername
+            ? [
+                {
+                  name: "",
+                  render: (setting: Setting) => {
+                    setting.settingEl.empty();
+                    setting.settingEl.createEl("p", {
+                      cls: "setting-item-description",
+                      text: `Detected GitHub user: @${s.githubUsername}`,
+                    });
+                  },
+                },
+              ]
+            : []),
+        ],
+      },
+      {
+        type: "group",
+        heading: "Features",
+        items: [
+          {
+            name: "Staleness check",
+            desc: "Check if your local repo is behind the remote and offer to pull",
+            control: { type: "toggle", key: "enableStalenessCheck" },
+          },
+          {
+            name: "PR dashboard",
+            desc: "Show open pull requests in the sidebar",
+            control: { type: "toggle", key: "enablePRDashboard" },
+          },
+          {
+            name: "PR activity alerts",
+            desc: "Highlight your PRs that have new comments or reviews since you last opened them",
+            control: { type: "toggle", key: "enablePRActivityAlerts" },
+          },
+          {
+            name: "Review requests",
+            desc: "Show a section for PRs where you are a requested reviewer",
+            control: { type: "toggle", key: "enableReviewRequests" },
+          },
+        ],
+      },
+      {
+        type: "group",
+        heading: "Display",
+        items: [
+          {
+            name: "Status bar item",
+            desc: "Show a compact summary in the Obsidian status bar (restart plugin to apply)",
+            control: { type: "toggle", key: "showStatusBar" },
+          },
+          {
+            name: "Auto-open sidebar on startup",
+            desc: "Open the GitHub Repo panel automatically when Obsidian launches",
+            control: { type: "toggle", key: "autoOpenSidebar" },
+          },
+          {
+            name: "Show draft PRs",
+            desc: "Include draft pull requests in the PR list",
+            control: { type: "toggle", key: "showDraftPRs" },
+          },
+        ],
+      },
+      {
+        type: "group",
+        heading: "Advanced",
+        items: [
+          {
+            name: "Poll interval (minutes)",
+            desc: "How often to check for updates (default: 15)",
+            control: {
+              type: "number",
+              key: "pollIntervalMinutes",
+              placeholder: "15",
+              min: 1,
+              step: 1,
+              validate: (v: number) =>
+                Number.isInteger(v) && v > 0 ? undefined : "Enter a whole number greater than 0",
+            },
+          },
+          {
+            name: "Track branch",
+            desc: "Remote branch to compare against (e.g. main). Leave empty to use your current branch.",
+            control: { type: "text", key: "trackBranch", placeholder: "main" },
+          },
+        ],
+      },
+    ];
+  }
+
+  async setControlValue(key: string, value: unknown): Promise<void> {
+    if (key === "trackBranch" && typeof value === "string") {
+      await super.setControlValue(key, value.trim());
+      return;
+    }
+    await super.setControlValue(key, value);
+    if (key === "pollIntervalMinutes") this.plugin.restartPolling();
   }
 
   private updateDetectedInfo(): void {
