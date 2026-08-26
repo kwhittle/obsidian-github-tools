@@ -145,9 +145,39 @@ function errorMessage(e: unknown): string {
 
 // ── Git helpers ──────────────────────────────────────────────────────────────
 
-async function gitExec(repoPath: string, args: string): Promise<string> {
-  const { stdout } = await execAsync(`git -C "${repoPath}" ${args}`);
-  return stdout.trimEnd();
+// Obsidian spawns git without a TTY, so it can never fall back to an interactive
+// credential prompt. If a GitHub token is configured, inject it as a Basic-auth
+// header scoped to github.com so network operations don't depend on the OS having
+// its own working git credential setup (credential helper, SSH agent, etc).
+function gitAuthConfigArg(authToken?: string): string {
+  if (!authToken) return "";
+  const basic = Buffer.from(`x-access-token:${authToken}`, "utf8").toString("base64");
+  return `-c http.https://github.com/.extraheader="AUTHORIZATION: basic ${basic}" `;
+}
+
+function friendlyGitAuthError(raw: string): string | null {
+  if (/could not read Username|could not read Password|terminal prompts disabled/i.test(raw)) {
+    return "Git couldn't authenticate to GitHub (no credentials available to this process). Add a GitHub personal access token in this plugin's settings, or set up a git credential helper / SSH key for this repo on your system.";
+  }
+  if (/Authentication failed|403 Forbidden|401 Unauthorized/i.test(raw)) {
+    return "GitHub rejected the credentials. Check that the personal access token in plugin settings is still valid and has the right scopes.";
+  }
+  if (/Permission denied \(publickey\)/i.test(raw)) {
+    return "SSH authentication failed (no usable SSH key for this repo). Configure an SSH key, or switch the remote to HTTPS and add a GitHub personal access token in plugin settings.";
+  }
+  return null;
+}
+
+async function gitExec(repoPath: string, args: string, authToken?: string): Promise<string> {
+  try {
+    const auth = gitAuthConfigArg(authToken);
+    const { stdout } = await execAsync(`git -C "${repoPath}" ${auth}${args}`);
+    return stdout.trimEnd();
+  } catch (e: unknown) {
+    const raw = errorMessage(e);
+    const friendly = friendlyGitAuthError(raw);
+    throw friendly ? new Error(friendly) : e;
+  }
 }
 
 function parseChangedFiles(porcelain: string): ChangedFile[] {
@@ -258,8 +288,8 @@ async function detectRepoIdentity(repoPath: string): Promise<{ owner: string; re
   return parseGitHubRemote(url);
 }
 
-async function fetchGitStatus(repoPath: string, trackBranch: string): Promise<GitStatus> {
-  try { await gitExec(repoPath, "fetch origin --prune"); } catch { /* non-fatal */ }
+async function fetchGitStatus(repoPath: string, trackBranch: string, authToken?: string): Promise<GitStatus> {
+  try { await gitExec(repoPath, "fetch origin --prune", authToken); } catch { /* non-fatal */ }
 
   const branch = await gitExec(repoPath, "branch --show-current");
   const comparingTo = trackBranch || branch;
@@ -314,8 +344,8 @@ async function fetchGitStatus(repoPath: string, trackBranch: string): Promise<Gi
   };
 }
 
-async function runGitPull(repoPath: string): Promise<void> {
-  await gitExec(repoPath, "pull");
+async function runGitPull(repoPath: string, authToken?: string): Promise<void> {
+  await gitExec(repoPath, "pull", authToken);
 }
 
 async function runGitStash(repoPath: string): Promise<boolean> {
@@ -455,8 +485,8 @@ async function runGitCommit(repoPath: string, message: string): Promise<void> {
   await gitExec(repoPath, `commit -m '${escaped}'`);
 }
 
-async function runGitPush(repoPath: string, branch: string, setUpstream: boolean): Promise<void> {
-  await gitExec(repoPath, setUpstream ? `push -u origin "${branch}"` : `push`);
+async function runGitPush(repoPath: string, branch: string, setUpstream: boolean, authToken?: string): Promise<void> {
+  await gitExec(repoPath, setUpstream ? `push -u origin "${branch}"` : `push`, authToken);
 }
 
 async function isBranchPushed(repoPath: string, branch: string): Promise<boolean> {
@@ -665,7 +695,7 @@ class GitHubRepoView extends ItemView {
       const s = this.plugin.settings;
 
       if (s.enableStalenessCheck && s.repoPath) {
-        this.gitStatus = await fetchGitStatus(s.repoPath, s.trackBranch);
+        this.gitStatus = await fetchGitStatus(s.repoPath, s.trackBranch, s.githubToken);
       } else {
         this.gitStatus = null;
       }
@@ -1013,7 +1043,8 @@ class GitHubRepoView extends ItemView {
 
   private async handleFetch(): Promise<void> {
     try {
-      await gitExec(this.plugin.settings.repoPath, "fetch origin");
+      const { repoPath, githubToken } = this.plugin.settings;
+      await gitExec(repoPath, "fetch origin", githubToken);
       new Notice("Fetched.");
       await this.refresh();
     } catch (e: unknown) {
@@ -1022,12 +1053,12 @@ class GitHubRepoView extends ItemView {
   }
 
   private async handlePush(): Promise<void> {
-    const { repoPath } = this.plugin.settings;
+    const { repoPath, githubToken } = this.plugin.settings;
     const branch = this.gitStatus?.branch;
     if (!branch) return;
     try {
       const pushed = await isBranchPushed(repoPath, branch);
-      await runGitPush(repoPath, branch, !pushed);
+      await runGitPush(repoPath, branch, !pushed, githubToken);
       new Notice("Pushed.");
       await this.refresh();
     } catch (e: unknown) {
@@ -1061,7 +1092,7 @@ class GitHubRepoView extends ItemView {
   }
 
   private handleCommit(changedFiles: ChangedFile[]): void {
-    const { repoPath } = this.plugin.settings;
+    const { repoPath, githubToken } = this.plugin.settings;
     const branch = this.gitStatus?.branch ?? "";
     new CommitModal(this.app, changedFiles, async (files, message, push) => {
       try {
@@ -1069,7 +1100,7 @@ class GitHubRepoView extends ItemView {
         await runGitCommit(repoPath, message);
         if (push) {
           const pushed = await isBranchPushed(repoPath, branch);
-          await runGitPush(repoPath, branch, !pushed);
+          await runGitPush(repoPath, branch, !pushed, githubToken);
           new Notice("Committed and pushed.");
         } else {
           new Notice("Committed.");
@@ -1098,7 +1129,7 @@ class GitHubRepoView extends ItemView {
           await runGitCommit(repoPath, message);
           if (push) {
             const pushed = await isBranchPushed(repoPath, branch);
-            await runGitPush(repoPath, branch, !pushed);
+            await runGitPush(repoPath, branch, !pushed, githubToken);
           }
           await this.refresh();
           await this.proceedWithPR(branch, localBranches);
@@ -1119,7 +1150,7 @@ class GitHubRepoView extends ItemView {
     if (!pushed) {
       try {
         new Notice("Branch not yet on remote. Pushing…");
-        await runGitPush(repoPath, branch, true);
+        await runGitPush(repoPath, branch, true, githubToken);
         new Notice("Pushed.");
       } catch (e: unknown) {
         new Notice(`Push failed: ${errorMessage(e)}`, 8000);
@@ -1217,11 +1248,11 @@ class GitHubRepoView extends ItemView {
 
   private async handlePull(): Promise<void> {
     if (!this.gitStatus) return;
-    const { repoPath } = this.plugin.settings;
+    const { repoPath, githubToken } = this.plugin.settings;
 
     const ok = await runWithStashFallback(
       repoPath,
-      () => runGitPull(repoPath),
+      () => runGitPull(repoPath, githubToken),
       (stashed) => (stashed ? "Pulled and re-applied local changes." : "Pull successful."),
       "Pull failed"
     );
@@ -1438,7 +1469,7 @@ export default class GitHubWikiPlugin extends Plugin {
     for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
       const view = leaf.view as GitHubRepoView;
       try {
-        view.gitStatus = await fetchGitStatus(s.repoPath, s.trackBranch);
+        view.gitStatus = await fetchGitStatus(s.repoPath, s.trackBranch, s.githubToken);
         view.render();
         this.updateStatusBar(view.gitStatus, view.prs);
         this.updateRibbonIcon(view.gitStatus?.commitsBehind ?? 0);
