@@ -1,6 +1,6 @@
 {
   "name": "obsidian-github-tools",
-  "version": "1.0.10",
+  "version": "1.0.11",
   "description": "GitHub wiki repo monitor for Obsidian",
   "main": "main.js",
   "scripts": {

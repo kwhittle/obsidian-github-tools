@@ -1,2 +1,2 @@
-- Fixed a TypeScript config issue that was causing a batch of false-positive code warnings in the plugin review.
-- Settings now use Obsidian's newer declarative settings API, so they show up in Obsidian's in-app settings search.
+- Fixed pull/fetch/push failing with a confusing "could not read Username ... Device not configured" error — the plugin now authenticates git operations with your configured GitHub token instead of relying on your system's git credential setup.
+- Git authentication failures now show a clear, actionable message instead of raw git error output.
